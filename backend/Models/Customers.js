@@ -15,6 +15,13 @@ const Customer = sequelize.define(
       type: DataTypes.BOOLEAN,
     },
 
+    // ===== Customer credit (advance payments / overpayments) =====
+    credit: {
+      type: DataTypes.DECIMAL(12, 2),
+      allowNull: false,
+      defaultValue: 0,
+    },
+
     // ===== Price list (fixed sizes with prices) =====
     priceList: {
       type: DataTypes.JSON,

@@ -2,14 +2,38 @@ import OrderItem from "../Models/OrderItems.js";
 import Customer from "../Models/Customers.js";
 import { Op } from "sequelize";
 import Receipt from "../Models/Receipt.js";
+import CreditPayment from "../Models/CreditPayment.js";
 import sequelize from "../dbconnection.js";
 import Remain from "../Models/Remain.js";
+import {
+  round2,
+  getUnpaidOrders,
+  distributeToOrders,
+  reversePayments,
+  recalcRemain,
+  parseDetails,
+} from "../utils/paymentDistributor.js";
 
 /* =====================================================
-   CREATE RECEIPT (Distribute payment to unpaid orders)
+   CREATE RECEIPT
+   - Pays unpaid orders FIFO (oldest first)
+   - Optional fromDate / toDate: only orders in that date range are paid
+   - Optional orderIds: only the selected orders are paid
+   - Whatever is left over (or the full amount when the customer has no
+     unpaid orders) is added to the customer's CREDIT
+   - Optional asCredit=true: put the full amount into credit, pay nothing
 ===================================================== */
 export const createReceipt = async (req, res) => {
-  const { customer, amount, calculated, description } = req.body; // Added description
+  const {
+    customer,
+    amount,
+    calculated,
+    description,
+    fromDate,
+    toDate,
+    orderIds,
+    asCredit,
+  } = req.body;
 
   if (!customer || !amount) {
     return res.status(400).json({
@@ -17,151 +41,57 @@ export const createReceipt = async (req, res) => {
     });
   }
 
-  const payAmount = parseFloat(amount);
+  const payAmount = round2(amount);
+  if (!(payAmount > 0)) {
+    return res.status(400).json({ message: "amount must be greater than 0" });
+  }
+
   const transaction = await sequelize.transaction();
 
   try {
-    /* =====================================================
-       1. Get Remain record by customerId
-    ===================================================== */
-    const remain = await Remain.findOne({
-      where: { customerId: customer },
+    const customerRecord = await Customer.findByPk(customer, {
       transaction,
+      lock: transaction.LOCK.UPDATE,
     });
-
-    if (!remain || !remain.orderId || remain.orderId.length === 0) {
+    if (!customerRecord) {
       await transaction.rollback();
-      return res.status(404).json({
-        message: "No remaining orders found for this customer",
-      });
+      return res.status(404).json({ message: "Customer not found" });
     }
 
-    const allOrderIds = remain.orderId;
-    const remainOrders = remain.remainOrders || [];
-    const receiptOrders = remain.receiptOrders || [];
+    let paymentDetails = [];
+    let leftover = payAmount;
 
-    /* =====================================================
-       2. Find OrderItems using remainOrders (unpaid orders)
-    ===================================================== */
-    const orderItems = await OrderItem.findAll({
-      where: { id: remainOrders },
-      transaction,
-    });
-
-    if (!orderItems.length) {
-      await transaction.rollback();
-      return res.status(404).json({
-        message: "Order items not found",
-      });
-    }
-
-    /* =====================================================
-       3. Filter unpaid items (receipt < money)
-    ===================================================== */
-    const unpaidItems = orderItems
-      .map(item => ({
-        ...item.toJSON(),
-        receipt: parseFloat(item.receipt || 0),
-        money: parseFloat(item.money || 0),
-      }))
-      .filter(item => item.receipt < item.money);
-
-    if (!unpaidItems.length) {
-      await transaction.rollback();
-      return res.status(400).json({
-        message: "All orders are already fully paid",
-      });
-    }
-
-    /* =====================================================
-       4. Pay starting from minimal ID
-    ===================================================== */
-    unpaidItems.sort((a, b) => a.id - b.id);
-
-    let remainingAmount = payAmount;
-    const paymentDetails = [];
-    const fullyPaidOrderIds = [];
-    const updatedRemainOrders = [...remainOrders];
-    const updatedReceiptOrders = [...receiptOrders];
-
-    for (const item of unpaidItems) {
-      if (remainingAmount <= 0) break;
-
-      const remainingToPay = item.money - item.receipt;
-      if (remainingToPay <= 0) continue;
-
-      const payNow = Math.min(remainingToPay, remainingAmount);
-      const newReceiptAmount = item.receipt + payNow;
-
-      // Update OrderItem receipt
-      await OrderItem.update(
-        { receipt: newReceiptAmount },
-        { where: { id: item.id }, transaction }
+    if (!asCredit) {
+      const unpaid = await getUnpaidOrders(
+        customer,
+        { fromDate, toDate, orderIds },
+        transaction
       );
-
-      paymentDetails.push({
-        orderId: item.id,
-        paid: payNow,
-        previousReceipt: item.receipt,
-        newReceipt: newReceiptAmount,
-        remaining: item.money - newReceiptAmount
-      });
-
-      remainingAmount -= payNow;
-
-      // Check if order is fully paid
-      const isFullyPaid = Math.abs(item.money - newReceiptAmount) < 0.01;
-
-      if (isFullyPaid) {
-        // Track fully paid order IDs
-        fullyPaidOrderIds.push(item.id);
-
-        // Remove from remainOrders array
-        const index = updatedRemainOrders.indexOf(item.id);
-        if (index > -1) {
-          updatedRemainOrders.splice(index, 1);
-        }
-
-        // Add to receiptOrders array
-        if (!updatedReceiptOrders.includes(item.id)) {
-          updatedReceiptOrders.push(item.id);
-        }
-      }
+      const result = await distributeToOrders(unpaid, payAmount, transaction);
+      paymentDetails = result.paymentDetails;
+      leftover = result.leftover;
     }
 
-    /* =====================================================
-       5. Update all three fields in Remain model
-       IMPORTANT: Update orderId, remainOrders, and receiptOrders
-    ===================================================== */
-    // Remove receiptOrders from remainOrders
-    const finalRemainOrders = updatedRemainOrders.filter(
-      orderId => !updatedReceiptOrders.includes(orderId)
-    );
+    // Rebuild remainOrders / receiptOrders
+    const remainState = await recalcRemain(customer, transaction);
 
-    // orderId should contain ALL orders (remainOrders + receiptOrders)
-    const allOrders = [...new Set([...finalRemainOrders, ...updatedReceiptOrders])];
+    // Leftover goes to customer credit
+    const previousCredit = round2(customerRecord.credit);
+    const newCredit = round2(previousCredit + leftover);
+    if (leftover > 0) {
+      await Customer.update(
+        { credit: newCredit },
+        { where: { id: customer }, transaction }
+      );
+    }
 
-    await Remain.update(
-      {
-        orderId: allOrders,           // All orders
-        remainOrders: finalRemainOrders,  // Only unpaid orders
-        receiptOrders: updatedReceiptOrders, // Only fully paid orders
-      },
-      { where: { customerId: customer }, transaction }
-    );
-
-    /* =====================================================
-       6. Create Receipt record with calculated and description fields
-    ===================================================== */
     const receiptData = {
       customer,
       amount: payAmount,
       paymentDetails: JSON.stringify(paymentDetails),
-      remainingAmount: remainingAmount > 0 ? remainingAmount : 0,
-      description: description || null, // Add description field
+      remainingAmount: leftover > 0 ? leftover : 0,
+      description: description || null,
     };
-
-    // Add calculated field if provided
     if (calculated !== undefined) {
       receiptData.calculated = Boolean(calculated);
     }
@@ -171,22 +101,384 @@ export const createReceipt = async (req, res) => {
     await transaction.commit();
 
     return res.status(201).json({
-      message: "Receipt created successfully",
+      message:
+        leftover > 0
+          ? paymentDetails.length
+            ? "Receipt created; extra amount added to customer credit"
+            : "Receipt created; full amount added to customer credit"
+          : "Receipt created successfully",
       receipt: receiptRecord,
       paymentDetails,
-      distributedAmount: payAmount - remainingAmount,
-      remainingAmount,
-      fullyPaidOrderIds,
-      orderId: allOrders,            // All orders
-      remainOrders: finalRemainOrders,   // Only unpaid orders
-      receiptOrders: updatedReceiptOrders, // Only fully paid orders
+      distributedAmount: round2(payAmount - leftover),
+      remainingAmount: leftover,
+      creditAdded: leftover,
+      customerCredit: newCredit,
+      fullyPaidOrderIds: paymentDetails
+        .filter((p) => p.remaining <= 0.009)
+        .map((p) => p.orderId),
+      remainOrders: remainState?.remainOrders || [],
+      receiptOrders: remainState?.receiptOrders || [],
     });
-
   } catch (error) {
     await transaction.rollback();
     console.error(error);
     return res.status(500).json({
       message: "Server error",
+      error: error.message,
+    });
+  }
+};
+
+/* =====================================================
+   GET UNPAID ORDERS OF A CUSTOMER (for selecting orders by date)
+   GET /receipts/unpaid-orders/:customerId?fromDate=&toDate=
+===================================================== */
+export const getUnpaidOrdersForCustomer = async (req, res) => {
+  try {
+    const { customerId } = req.params;
+    const { fromDate, toDate } = req.query;
+
+    const customer = await Customer.findByPk(customerId, {
+      attributes: ["id", "fullname", "phoneNumber", "credit"],
+    });
+    if (!customer) {
+      return res.status(404).json({ success: false, message: "Customer not found" });
+    }
+
+    const orders = await getUnpaidOrders(customerId, { fromDate, toDate });
+    const totalRemaining = round2(orders.reduce((s, o) => s + o.remaining, 0));
+
+    res.json({
+      success: true,
+      customer,
+      credit: round2(customer.credit),
+      orders,
+      count: orders.length,
+      totalRemaining,
+      filters: { fromDate: fromDate || null, toDate: toDate || null },
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({
+      success: false,
+      message: "Error fetching unpaid orders",
+      error: error.message,
+    });
+  }
+};
+
+/* =====================================================
+   ALL CUSTOMERS WITH BALANCE (remaining debt + credit)
+   GET /receipts/customers-balance
+===================================================== */
+export const getCustomersBalance = async (req, res) => {
+  try {
+    const customers = await Customer.findAll({
+      attributes: ["id", "fullname", "phoneNumber", "isActive", "credit"],
+      order: [["fullname", "ASC"]],
+    });
+    const remains = await Remain.findAll();
+
+    const allOrderIds = remains.flatMap((r) => r.orderId || []);
+    const items = allOrderIds.length
+      ? await OrderItem.findAll({
+          where: { id: allOrderIds },
+          attributes: ["id", "money", "receipt"],
+        })
+      : [];
+    const itemMap = new Map(items.map((i) => [i.id, i]));
+
+    const remainingByCustomer = {};
+    remains.forEach((r) => {
+      let total = 0;
+      (r.orderId || []).forEach((id) => {
+        const it = itemMap.get(id);
+        if (it) total += Number(it.money || 0) - Number(it.receipt || 0);
+      });
+      remainingByCustomer[r.customerId] =
+        (remainingByCustomer[r.customerId] || 0) + total;
+    });
+
+    let grandTotalRemaining = 0;
+    let grandTotalCredit = 0;
+    const result = customers.map((c) => {
+      const remainingMoney = Math.max(0, round2(remainingByCustomer[c.id] || 0));
+      const credit = round2(c.credit);
+      grandTotalRemaining += remainingMoney;
+      grandTotalCredit += credit;
+      return {
+        customer: {
+          id: c.id,
+          fullname: c.fullname,
+          phoneNumber: c.phoneNumber,
+          isActive: c.isActive,
+        },
+        remainingMoney,
+        credit,
+      };
+    });
+
+    res.json({
+      success: true,
+      customers: result,
+      grandTotalRemaining: round2(grandTotalRemaining),
+      grandTotalCredit: round2(grandTotalCredit),
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({
+      success: false,
+      message: "Error fetching customer balances",
+      error: error.message,
+    });
+  }
+};
+
+/* =====================================================
+   PAY ORDERS FROM CUSTOMER CREDIT (manual)
+   POST /receipts/pay-from-credit
+   body: { customer, amount?, fromDate?, toDate?, orderIds?, description? }
+   amount omitted -> use as much credit as needed
+===================================================== */
+export const payFromCredit = async (req, res) => {
+  const { customer, amount, fromDate, toDate, orderIds, description } = req.body;
+
+  if (!customer) {
+    return res.status(400).json({ message: "customer is required" });
+  }
+
+  const transaction = await sequelize.transaction();
+  try {
+    const customerRecord = await Customer.findByPk(customer, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!customerRecord) {
+      await transaction.rollback();
+      return res.status(404).json({ message: "Customer not found" });
+    }
+
+    const credit = round2(customerRecord.credit);
+    if (credit <= 0) {
+      await transaction.rollback();
+      return res.status(400).json({ message: "Customer has no credit" });
+    }
+
+    let useAmount = credit;
+    if (amount !== undefined && amount !== null && amount !== "") {
+      useAmount = round2(amount);
+      if (!(useAmount > 0)) {
+        await transaction.rollback();
+        return res.status(400).json({ message: "amount must be greater than 0" });
+      }
+      if (useAmount > credit + 0.009) {
+        await transaction.rollback();
+        return res.status(400).json({
+          message: `Amount (${useAmount}) is more than customer credit (${credit})`,
+        });
+      }
+    }
+
+    const unpaid = await getUnpaidOrders(
+      customer,
+      { fromDate, toDate, orderIds },
+      transaction
+    );
+    if (!unpaid.length) {
+      await transaction.rollback();
+      return res.status(400).json({
+        message: "No unpaid orders found for the selected filters",
+      });
+    }
+
+    const { paymentDetails, used } = await distributeToOrders(
+      unpaid,
+      useAmount,
+      transaction
+    );
+
+    if (used <= 0) {
+      await transaction.rollback();
+      return res.status(400).json({ message: "Nothing was paid" });
+    }
+
+    const newCredit = round2(credit - used);
+    await Customer.update(
+      { credit: newCredit },
+      { where: { id: customer }, transaction }
+    );
+
+    const remainState = await recalcRemain(customer, transaction);
+
+    const creditPayment = await CreditPayment.create(
+      {
+        customer,
+        amount: used,
+        paymentDetails: JSON.stringify(paymentDetails),
+        description: description || null,
+      },
+      { transaction }
+    );
+
+    await transaction.commit();
+
+    return res.status(201).json({
+      success: true,
+      message: "Orders paid from customer credit",
+      creditPayment,
+      paymentDetails,
+      usedAmount: used,
+      previousCredit: credit,
+      customerCredit: newCredit,
+      remainOrders: remainState?.remainOrders || [],
+      receiptOrders: remainState?.receiptOrders || [],
+    });
+  } catch (error) {
+    await transaction.rollback();
+    console.error(error);
+    return res.status(500).json({
+      success: false,
+      message: "Error paying from credit",
+      error: error.message,
+    });
+  }
+};
+
+/* =====================================================
+   CUSTOMER CREDIT INFO + HISTORY
+   GET /receipts/credit/:customerId
+===================================================== */
+export const getCustomerCredit = async (req, res) => {
+  try {
+    const { customerId } = req.params;
+    const customer = await Customer.findByPk(customerId, {
+      attributes: ["id", "fullname", "phoneNumber", "credit"],
+    });
+    if (!customer) {
+      return res.status(404).json({ success: false, message: "Customer not found" });
+    }
+
+    const creditIn = await Receipt.findAll({
+      where: { customer: customerId, remainingAmount: { [Op.gt]: 0 } },
+      order: [["createdAt", "DESC"]],
+    });
+    const creditOut = await CreditPayment.findAll({
+      where: { customer: customerId },
+      order: [["createdAt", "DESC"]],
+    });
+
+    res.json({
+      success: true,
+      customer,
+      credit: round2(customer.credit),
+      creditAdded: creditIn.map((r) => ({
+        receiptId: r.id,
+        amount: round2(r.remainingAmount),
+        receiptAmount: round2(r.amount),
+        description: r.description,
+        createdAt: r.createdAt,
+      })),
+      creditUsed: creditOut.map((p) => ({
+        id: p.id,
+        amount: round2(p.amount),
+        description: p.description,
+        createdAt: p.createdAt,
+        paymentDetails: parseDetails(p.paymentDetails),
+      })),
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({
+      success: false,
+      message: "Error fetching customer credit",
+      error: error.message,
+    });
+  }
+};
+
+/* =====================================================
+   LIST CREDIT PAYMENTS
+   GET /receipts/credit-payments?customerId=&page=&limit=
+===================================================== */
+export const getCreditPayments = async (req, res) => {
+  try {
+    const { customerId, page = 1, limit = 20 } = req.query;
+    const where = {};
+    if (customerId) where.customer = customerId;
+
+    const pageNumber = parseInt(page);
+    const pageLimit = parseInt(limit);
+
+    const { rows, count } = await CreditPayment.findAndCountAll({
+      where,
+      include: [{ model: Customer, attributes: ["id", "fullname", "phoneNumber"] }],
+      order: [["createdAt", "DESC"]],
+      limit: pageLimit,
+      offset: (pageNumber - 1) * pageLimit,
+    });
+
+    res.json({
+      success: true,
+      page: pageNumber,
+      totalRecords: count,
+      totalPages: Math.ceil(count / pageLimit),
+      data: rows.map((r) => ({
+        ...r.toJSON(),
+        paymentDetails: parseDetails(r.paymentDetails),
+      })),
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({
+      success: false,
+      message: "Error fetching credit payments",
+      error: error.message,
+    });
+  }
+};
+
+/* =====================================================
+   DELETE CREDIT PAYMENT (reverse it, give credit back)
+   DELETE /receipts/credit-payments/:id
+===================================================== */
+export const deleteCreditPayment = async (req, res) => {
+  const { id } = req.params;
+  const transaction = await sequelize.transaction();
+  try {
+    const payment = await CreditPayment.findByPk(id, { transaction });
+    if (!payment) {
+      await transaction.rollback();
+      return res.status(404).json({ success: false, message: "Credit payment not found" });
+    }
+
+    const details = parseDetails(payment.paymentDetails);
+    await reversePayments(details, transaction);
+
+    const customer = await Customer.findByPk(payment.customer, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    const newCredit = round2(Number(customer?.credit || 0) + Number(payment.amount));
+    await Customer.update(
+      { credit: newCredit },
+      { where: { id: payment.customer }, transaction }
+    );
+
+    await recalcRemain(payment.customer, transaction);
+    await payment.destroy({ transaction });
+    await transaction.commit();
+
+    res.json({
+      success: true,
+      message: "Credit payment reversed; amount returned to customer credit",
+      customerCredit: newCredit,
+    });
+  } catch (error) {
+    await transaction.rollback();
+    console.error(error);
+    res.status(500).json({
+      success: false,
+      message: "Error deleting credit payment",
       error: error.message,
     });
   }
@@ -418,10 +710,12 @@ export const getReceiptById = async (req, res) => {
 
 /* =====================================================
    UPDATE RECEIPT (with payment redistribution)
+   Increasing the amount pays more unpaid orders (FIFO, optional
+   fromDate / toDate / orderIds); the rest goes to customer credit.
 ===================================================== */
 export const updateReceipt = async (req, res) => {
   const { id } = req.params;
-  const { amount, calculated, description } = req.body; // Added description
+  const { amount, calculated, description, fromDate, toDate, orderIds } = req.body;
 
   if (!amount && calculated === undefined && description === undefined) {
     return res.status(400).json({
@@ -432,7 +726,6 @@ export const updateReceipt = async (req, res) => {
   const transaction = await sequelize.transaction();
 
   try {
-    // Get the original receipt
     const receipt = await Receipt.findByPk(id, { transaction });
     if (!receipt) {
       await transaction.rollback();
@@ -443,107 +736,58 @@ export const updateReceipt = async (req, res) => {
     }
 
     const updateData = {};
+    if (description !== undefined) updateData.description = description;
+    if (calculated !== undefined) updateData.calculated = Boolean(calculated);
 
-    // Update description field if provided
-    if (description !== undefined) {
-      updateData.description = description;
-    }
+    if (amount !== undefined && amount !== null && amount !== "") {
+      const newAmount = round2(amount);
+      const oldAmount = round2(receipt.amount);
+      const amountDifference = round2(newAmount - oldAmount);
 
-    // Update calculated field if provided
-    if (calculated !== undefined) {
-      updateData.calculated = Boolean(calculated);
-    }
+      if (amountDifference < 0) {
+        await transaction.rollback();
+        return res.status(400).json({
+          message: "Reducing receipt amount is not supported. Please delete the receipt and create a new one.",
+        });
+      }
 
-    // Handle amount update if provided
-    if (amount !== undefined) {
-      const newAmount = parseFloat(amount);
-      const oldAmount = parseFloat(receipt.amount || 0);
-      const amountDifference = newAmount - oldAmount;
-
-      if (amountDifference !== 0) {
+      if (amountDifference > 0) {
         const customerId = receipt.customer;
-
-        // Get customer's remain record
-        const remain = await Remain.findOne({
-          where: { customerId },
+        const customer = await Customer.findByPk(customerId, {
           transaction,
+          lock: transaction.LOCK.UPDATE,
         });
 
-        if (!remain || !remain.orderId || remain.orderId.length === 0) {
-          await transaction.rollback();
-          return res.status(404).json({
-            message: "No orders found for this customer",
-          });
+        const unpaid = await getUnpaidOrders(
+          customerId,
+          { fromDate, toDate, orderIds },
+          transaction
+        );
+        const { paymentDetails, leftover } = await distributeToOrders(
+          unpaid,
+          amountDifference,
+          transaction
+        );
+
+        if (leftover > 0) {
+          await Customer.update(
+            { credit: round2(Number(customer?.credit || 0) + leftover) },
+            { where: { id: customerId }, transaction }
+          );
         }
 
-        if (amountDifference > 0) {
-          // Adding more payment - distribute to unpaid orders
-          const orderIds = remain.orderId;
-          const orderItems = await OrderItem.findAll({
-            where: { id: orderIds },
-            transaction,
-          });
+        await recalcRemain(customerId, transaction);
 
-          const unpaidItems = orderItems
-            .map(item => ({
-              ...item.toJSON(),
-              receipt: parseFloat(item.receipt || 0),
-              money: parseFloat(item.money || 0),
-            }))
-            .filter(item => item.receipt < item.money)
-            .sort((a, b) => a.id - b.id);
-
-          let remainingAmount = amountDifference;
-          const newPaymentDetails = [];
-
-          for (const item of unpaidItems) {
-            if (remainingAmount <= 0) break;
-
-            const remainingToPay = item.money - item.receipt;
-            if (remainingToPay <= 0) continue;
-
-            const payNow = Math.min(remainingToPay, remainingAmount);
-
-            await OrderItem.update(
-              {
-                receipt: item.receipt + payNow,
-              },
-              {
-                where: { id: item.id },
-                transaction,
-              }
-            );
-
-            newPaymentDetails.push({
-              orderId: item.id,
-              additionalPaid: payNow,
-              newReceipt: item.receipt + payNow,
-            });
-
-            remainingAmount -= payNow;
-          }
-
-          // Get existing payment details
-          const oldPaymentDetails = receipt.paymentDetails ? JSON.parse(receipt.paymentDetails) : [];
-          const updatedPaymentDetails = [...oldPaymentDetails, ...newPaymentDetails];
-
-          updateData.amount = newAmount;
-          updateData.paymentDetails = JSON.stringify(updatedPaymentDetails);
-          updateData.remainingAmount = remainingAmount > 0 ? remainingAmount : 0;
-
-        } else {
-          // Reducing payment - need to handle carefully
-          await transaction.rollback();
-          return res.status(400).json({
-            message: "Reducing receipt amount is not supported. Please create a refund receipt instead.",
-          });
-        }
+        updateData.amount = newAmount;
+        updateData.paymentDetails = JSON.stringify([
+          ...parseDetails(receipt.paymentDetails),
+          ...paymentDetails,
+        ]);
+        updateData.remainingAmount = round2(Number(receipt.remainingAmount || 0) + leftover);
       }
     }
 
-    // Update the receipt
     await receipt.update(updateData, { transaction });
-
     await transaction.commit();
 
     return res.json({
@@ -551,7 +795,6 @@ export const updateReceipt = async (req, res) => {
       message: "Receipt updated successfully",
       data: receipt,
     });
-
   } catch (error) {
     await transaction.rollback();
     console.error(error);
@@ -718,6 +961,7 @@ export const getReceiptsByCustomer = async (req, res) => {
         fullname: customer.fullname,
         phoneNumber: customer.phoneNumber,
         isActive: customer.isActive,
+        credit: round2(customer.credit),
       },
       statistics: {
         totalReceipts: receipts.length,
@@ -745,7 +989,7 @@ export const getReceiptsByCustomer = async (req, res) => {
 };
 
 /* =====================================================
-   DELETE RECEIPT (Recalculate Remain from OrderItems)
+   DELETE RECEIPT (reverse order payments + remove added credit)
 ===================================================== */
 export const deleteReceipt = async (req, res) => {
   const { id } = req.params;
@@ -753,7 +997,6 @@ export const deleteReceipt = async (req, res) => {
   const transaction = await sequelize.transaction();
 
   try {
-    // Get the receipt
     const receipt = await Receipt.findByPk(id, { transaction });
     if (!receipt) {
       await transaction.rollback();
@@ -764,89 +1007,34 @@ export const deleteReceipt = async (req, res) => {
     }
 
     const customerId = receipt.customer;
-    const paymentDetails = receipt.paymentDetails ? JSON.parse(receipt.paymentDetails) : [];
+    const paymentDetails = parseDetails(receipt.paymentDetails);
+    const creditAdded = round2(receipt.remainingAmount);
 
-    // Get the customer's Remain record
-    const remain = await Remain.findOne({
-      where: { customerId },
-      transaction,
-    });
-
-    if (!remain) {
-      await transaction.rollback();
-      return res.status(404).json({
-        success: false,
-        message: "Customer record not found",
-      });
-    }
-
-    // Get all order IDs from remain
-    const allOrderIds = remain.orderId || [];
-
-    // Reverse payments first
-    if (paymentDetails.length > 0) {
-      for (const payment of paymentDetails) {
-        const orderItem = await OrderItem.findByPk(payment.orderId, { transaction });
-        if (orderItem) {
-          const currentReceipt = parseFloat(orderItem.receipt || 0);
-          const paidAmount = payment.paid || payment.additionalPaid || 0;
-
-          // Subtract the paid amount
-          const newReceipt = Math.max(0, currentReceipt - paidAmount);
-
-          await OrderItem.update(
-            { receipt: newReceipt },
-            {
-              where: { id: payment.orderId },
-              transaction,
-            }
-          );
-        }
-      }
-    }
-
-    // Now recalculate remainOrders and receiptOrders from OrderItems
-    if (allOrderIds.length > 0) {
-      const orderItems = await OrderItem.findAll({
-        where: { id: allOrderIds },
+    // Take back the credit this receipt added
+    if (creditAdded > 0) {
+      const customer = await Customer.findByPk(customerId, {
         transaction,
+        lock: transaction.LOCK.UPDATE,
       });
-
-      const newRemainOrders = [];
-      const newReceiptOrders = [];
-
-      orderItems.forEach(item => {
-        const orderId = item.id;
-        const money = parseFloat(item.money || 0);
-        const receiptPaid = parseFloat(item.receipt || 0);
-
-        // Check if order is fully paid (allow small floating point differences)
-        const isFullyPaid = Math.abs(money - receiptPaid) < 0.01;
-
-        if (isFullyPaid) {
-          newReceiptOrders.push(orderId);
-        } else {
-          newRemainOrders.push(orderId);
-        }
-      });
-
-      // Update the Remain record with recalculated values
-      await Remain.update(
-        {
-          remainOrders: newRemainOrders,
-          receiptOrders: newReceiptOrders,
-          // orderId remains the same
-        },
-        {
-          where: { customerId },
-          transaction,
-        }
+      const currentCredit = round2(customer?.credit);
+      if (currentCredit + 0.009 < creditAdded) {
+        await transaction.rollback();
+        return res.status(400).json({
+          success: false,
+          message: `This receipt added ${creditAdded} to customer credit, but only ${currentCredit} credit is left (the rest was already used). Delete the related credit payments first.`,
+        });
+      }
+      await Customer.update(
+        { credit: round2(currentCredit - creditAdded) },
+        { where: { id: customerId }, transaction }
       );
     }
 
-    // Delete the receipt record
-    await receipt.destroy({ transaction });
+    // Reverse order payments
+    await reversePayments(paymentDetails, transaction);
+    await recalcRemain(customerId, transaction);
 
+    await receipt.destroy({ transaction });
     await transaction.commit();
 
     return res.json({
@@ -857,12 +1045,12 @@ export const deleteReceipt = async (req, res) => {
         receiptId: receipt.id,
         amount: receipt.amount,
         calculated: receipt.calculated,
-        description: receipt.description, // Include description in response
-        customerId: customerId,
+        description: receipt.description,
+        customerId,
         ordersAffected: paymentDetails.length,
-      }
+        creditRemoved: creditAdded,
+      },
     });
-
   } catch (error) {
     await transaction.rollback();
     console.error(error);
@@ -1093,6 +1281,7 @@ export const getCustomerPaymentSummary = async (req, res) => {
         fullname: customer.fullname,
         phoneNumber: customer.phoneNumber,
         isActive: customer.isActive,
+        credit: round2(customer.credit),
       },
       summary: {
         totalOrders: orderDetails.length,
@@ -1113,7 +1302,7 @@ export const getCustomerPaymentSummary = async (req, res) => {
         calculated: r.calculated,
         description: r.description, // Include description
         createdAt: r.createdAt,
-        paymentDetails: r.paymentDetails ? JSON.parse(r.paymentDetails) : [],
+        paymentDetails: parseDetails(r.paymentDetails),
       })),
     });
   } catch (error) {

@@ -28,6 +28,17 @@ const Receipt = sequelize.define(
       type: DataTypes.BOOLEAN,
       defaultValue: false
     },
+    // JSON string: [{ orderId, paid, previousReceipt, newReceipt, remaining }]
+    paymentDetails: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    // Part of the amount that was NOT used for orders and was added to customer credit
+    remainingAmount: {
+      type: DataTypes.DECIMAL(10, 2),
+      allowNull: false,
+      defaultValue: 0,
+    },
   },
   {
     timestamps: true,

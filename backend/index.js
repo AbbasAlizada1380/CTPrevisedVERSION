@@ -27,6 +27,8 @@ import PayRoute from "./routes/finance/PayRoute.js";
 import FactorRouter from "./routes/finance/FactorRouter.js";
 import databaseRoute from "./routes/databaseRoute.js";
 import mysql from "mysql2/promise";
+import "./Models/CreditPayment.js";
+import ensureColumns from "./utils/ensureColumns.js";
 import OpenAI from "openai";
 
 const FRONT_URL = process.env.FRONT_URL;
@@ -215,7 +217,8 @@ app.post("/query", async (req, res) => {
 // ============================================================
 sequelize
   .sync({ alter: false })
-  .then(() => {
+  .then(async () => {
+    await ensureColumns(); // adds credit / receipt columns if missing
     app.listen(port, () => {
       console.log(`✅ Server is running on port ${port}`);
     });
