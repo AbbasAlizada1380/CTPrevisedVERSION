@@ -19,7 +19,10 @@ import {
   FaChevronDown,
   FaChevronUp,
   FaSearch,
-  FaInfoCircle
+  FaInfoCircle,
+  FaWallet,
+  FaCheckSquare,
+  FaRegSquare
 } from "react-icons/fa";
 import Pagination from "../pagination/Pagination";
 import PrintBillOrder from "./PrintOrderBill";
@@ -31,8 +34,14 @@ const initialForm = {
   customer: "",
   amount: "",
   calculated: false,
-  description: ""
+  description: "",
+  fromDate: "",
+  toDate: ""
 };
+
+// "receipt" = new cash receipt, "credit" = pay orders from customer credit
+const MODE_RECEIPT = "receipt";
+const MODE_CREDIT = "credit";
 
 const ReceiptManager = () => {
   const [customersWithRemaining, setCustomersWithRemaining] = useState([]);
@@ -64,6 +73,16 @@ const ReceiptManager = () => {
   const [loadingCustomers, setLoadingCustomers] = useState(false);
   const [customerSearch, setCustomerSearch] = useState("");
   const [grandTotalRemaining, setGrandTotalRemaining] = useState(0);
+  const [grandTotalCredit, setGrandTotalCredit] = useState(0);
+
+  // Payment mode + unpaid orders selection (by date)
+  const [mode, setMode] = useState(MODE_RECEIPT);
+  const [unpaidOrders, setUnpaidOrders] = useState([]);
+  const [selectedOrderIds, setSelectedOrderIds] = useState([]);
+  const [loadingOrders, setLoadingOrders] = useState(false);
+
+  // Credit payments history
+  const [creditPayments, setCreditPayments] = useState([]);
 
   // Original values for reset during edit
   const [originalReceipt, setOriginalReceipt] = useState(null);
@@ -72,14 +91,21 @@ const ReceiptManager = () => {
   const fetchCustomersWithRemaining = async () => {
     try {
       setLoadingCustomers(true);
-      const response = await axios.get(`${BASE_URL}/remain/customer`);
+      const response = await axios.get(`${BASE_URL}/receipts/customers-balance`);
 
       if (response.data?.customers) {
-        setCustomersWithRemaining(response.data.customers);
+        const list = response.data.customers;
+        setCustomersWithRemaining(list);
         setGrandTotalRemaining(response.data.grandTotalRemaining || 0);
+        setGrandTotalCredit(response.data.grandTotalCredit || 0);
+        // keep the selected customer's numbers fresh
+        setSelectedCustomerDetails(prev =>
+          prev ? list.find(c => c.customer.id === prev.customer.id) || null : prev
+        );
       } else {
         setCustomersWithRemaining([]);
         setGrandTotalRemaining(0);
+        setGrandTotalCredit(0);
       }
     } catch (error) {
       console.error("Error fetching customers with remaining money", error);
@@ -122,9 +148,68 @@ const ReceiptManager = () => {
     }
   };
 
+  /* ---------------- FETCH UNPAID ORDERS (filtered by date) ---------------- */
+  const fetchUnpaidOrders = async (customerId, fromDate, toDate) => {
+    if (!customerId) {
+      setUnpaidOrders([]);
+      setSelectedOrderIds([]);
+      return;
+    }
+    try {
+      setLoadingOrders(true);
+      const params = {};
+      if (fromDate) params.fromDate = fromDate;
+      if (toDate) params.toDate = toDate;
+      const res = await axios.get(`${BASE_URL}/receipts/unpaid-orders/${customerId}`, { params });
+      const orders = res.data?.orders || [];
+      setUnpaidOrders(orders);
+      setSelectedOrderIds(orders.map(o => o.id)); // all selected by default
+    } catch (err) {
+      console.error("Error fetching unpaid orders", err);
+      setUnpaidOrders([]);
+      setSelectedOrderIds([]);
+    } finally {
+      setLoadingOrders(false);
+    }
+  };
+
+  /* ---------------- FETCH CREDIT PAYMENTS ---------------- */
+  const fetchCreditPayments = async () => {
+    try {
+      const params = { limit: 20 };
+      if (filterCustomer) params.customerId = filterCustomer;
+      const res = await axios.get(`${BASE_URL}/receipts/credit-payments`, { params });
+      setCreditPayments(res.data?.data || []);
+    } catch (err) {
+      console.error("Error fetching credit payments", err);
+      setCreditPayments([]);
+    }
+  };
+
+  const handleDeleteCreditPayment = async (id) => {
+    if (!window.confirm("آیا این پرداخت از اعتبار برگشت داده شود؟ مبلغ دوباره به اعتبار مشتری اضافه می‌شود.")) return;
+    try {
+      await axios.delete(`${BASE_URL}/receipts/credit-payments/${id}`);
+      fetchCreditPayments();
+      fetchCustomersWithRemaining();
+      if (form.customer) fetchUnpaidOrders(form.customer, form.fromDate, form.toDate);
+    } catch (err) {
+      alert(err.response?.data?.message || "خطا در برگشت پرداخت");
+    }
+  };
+
   useEffect(() => {
     fetchCustomersWithRemaining();
   }, []);
+
+  useEffect(() => {
+    fetchCreditPayments();
+  }, [filterCustomer]);
+
+  // Reload unpaid orders whenever customer or date range changes
+  useEffect(() => {
+    fetchUnpaidOrders(form.customer, form.fromDate, form.toDate);
+  }, [form.customer, form.fromDate, form.toDate]);
 
   useEffect(() => {
     fetchReceipts();
@@ -193,37 +278,79 @@ const ReceiptManager = () => {
     e.preventDefault();
     if (loading) return;
 
-    // Validate amount doesn't exceed remaining money
-    if (selectedCustomerDetails && parseFloat(form.amount) > selectedCustomerDetails.remainingMoney) {
-      setError(`مبلغ وارد شده (${form.amount}) از باقیمانده قابل پرداخت (${selectedCustomerDetails.remainingMoney}) بیشتر است`);
-      return;
+    const isCreditMode = mode === MODE_CREDIT && !editingId;
+    const hasOrdersFilter = unpaidOrders.length > 0;
+
+    if (isCreditMode) {
+      if (!selectedCustomerDetails || selectedCustomerDetails.credit <= 0) {
+        setError("این مشتری اعتبار ندارد");
+        return;
+      }
+      if (selectedOrderIds.length === 0) {
+        setError("هیچ سفارشی برای پرداخت انتخاب نشده است");
+        return;
+      }
+      if (form.amount && parseFloat(form.amount) > selectedCustomerDetails.credit) {
+        setError(`مبلغ وارد شده (${form.amount}) از اعتبار مشتری (${selectedCustomerDetails.credit}) بیشتر است`);
+        return;
+      }
+    } else if (hasOrdersFilter && selectedOrderIds.length === 0 && !editingId) {
+      if (!window.confirm("هیچ سفارشی انتخاب نشده است. کل مبلغ به اعتبار مشتری اضافه شود؟")) return;
     }
 
     setLoading(true);
     setError("");
 
     try {
-      const payload = {
-        customer: form.customer,
-        amount: parseFloat(form.amount),
-        calculated: form.calculated,
-        description: form.description
+      // Orders filter: selected orders (inside the chosen date range)
+      const orderFilter = {
+        fromDate: form.fromDate || undefined,
+        toDate: form.toDate || undefined,
+        orderIds: selectedOrderIds,
       };
 
-      if (editingId) {
-        await axios.put(`${BASE_URL}/receipts/${editingId}`, payload);
+      let message;
+      if (isCreditMode) {
+        const res = await axios.post(`${BASE_URL}/receipts/pay-from-credit`, {
+          customer: form.customer,
+          amount: form.amount ? parseFloat(form.amount) : undefined,
+          description: form.description,
+          ...orderFilter,
+        });
+        message = `${Number(res.data.usedAmount).toLocaleString("en-US")} افغانی از اعتبار مشتری پرداخت شد. اعتبار باقیمانده: ${Number(res.data.customerCredit).toLocaleString("en-US")}`;
       } else {
-        await axios.post(`${BASE_URL}/receipts`, payload);
+        const payload = {
+          customer: form.customer,
+          amount: parseFloat(form.amount),
+          calculated: form.calculated,
+          description: form.description,
+          ...orderFilter,
+          // no selected orders -> everything goes to credit
+          asCredit: selectedOrderIds.length === 0,
+        };
+
+        if (editingId) {
+          await axios.put(`${BASE_URL}/receipts/${editingId}`, payload);
+          message = "رسید با موفقیت ویرایش شد";
+        } else {
+          const res = await axios.post(`${BASE_URL}/receipts`, payload);
+          const added = Number(res.data.creditAdded || 0);
+          message = added > 0
+            ? `رسید ثبت شد. ${added.toLocaleString("en-US")} افغانی به اعتبار مشتری اضافه شد.`
+            : "رسید با موفقیت ثبت شد";
+        }
       }
 
       setForm(initialForm);
       setEditingId(null);
       setOriginalReceipt(null);
       setSelectedCustomerDetails(null);
+      setMode(MODE_RECEIPT);
       fetchReceipts();
       fetchCustomersWithRemaining(); // Refresh remaining money data
+      fetchCreditPayments();
 
-      alert(editingId ? "رسید با موفقیت ویرایش شد" : "رسید با موفقیت ثبت شد");
+      alert(message);
     } catch (error) {
       console.error("Error saving receipt", error);
       setError(error.response?.data?.message || "خطا در ذخیره رسید");
@@ -238,6 +365,7 @@ const ReceiptManager = () => {
     setEditingId(null);
     setOriginalReceipt(null);
     setSelectedCustomerDetails(null);
+    setMode(MODE_RECEIPT);
   };
 
   /* ---------------- RESET FORM ---------------- */
@@ -247,6 +375,9 @@ const ReceiptManager = () => {
         customer: originalReceipt.customer.toString(),
         amount: originalReceipt.amount.toString(),
         calculated: originalReceipt.calculated || false,
+        description: originalReceipt.description || "",
+        fromDate: "",
+        toDate: "",
       });
 
       // Reset selected customer details
@@ -319,6 +450,27 @@ const ReceiptManager = () => {
   // Get customers for display in select
   const displayCustomers = getFilteredCustomers();
 
+  /* ---------------- ORDER SELECTION HELPERS ---------------- */
+  const toggleOrder = (id) => {
+    setSelectedOrderIds(prev =>
+      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+    );
+  };
+  const allSelected = unpaidOrders.length > 0 && selectedOrderIds.length === unpaidOrders.length;
+  const toggleAllOrders = () => {
+    setSelectedOrderIds(allSelected ? [] : unpaidOrders.map(o => o.id));
+  };
+  const selectedRemaining = unpaidOrders
+    .filter(o => selectedOrderIds.includes(o.id))
+    .reduce((sum, o) => sum + Number(o.remaining || 0), 0);
+  const customerCredit = Number(selectedCustomerDetails?.credit || 0);
+  const enteredAmount = parseFloat(form.amount) || 0;
+  const isCreditMode = mode === MODE_CREDIT && !editingId;
+  const creditWillPay = isCreditMode
+    ? Math.min(form.amount ? enteredAmount : customerCredit, customerCredit, selectedRemaining)
+    : 0;
+  const extraToCredit = !isCreditMode && !editingId ? Math.max(0, enteredAmount - selectedRemaining) : 0;
+
   if (fetchLoading && receipts.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-12">
@@ -337,9 +489,15 @@ const ReceiptManager = () => {
             <h1 className="text-3xl font-bold mb-2">مدیریت رسیدها</h1>
             <p className="text-white/80">ثبت و مدیریت رسیدهای پرداختی</p>
           </div>
-          <div className="bg-white/20 p-4 rounded-lg text-center">
-            <p className="text-sm text-white/80">مجموع باقیمانده</p>
-            <p className="text-2xl font-bold">{grandTotalRemaining.toLocaleString('en-US')} افغانی</p>
+          <div className="flex gap-3">
+            <div className="bg-white/20 p-4 rounded-lg text-center">
+              <p className="text-sm text-white/80">مجموع باقیمانده</p>
+              <p className="text-2xl font-bold">{grandTotalRemaining.toLocaleString('en-US')} افغانی</p>
+            </div>
+            <div className="bg-white/20 p-4 rounded-lg text-center">
+              <p className="text-sm text-white/80">مجموع اعتبار مشتریان</p>
+              <p className="text-2xl font-bold">{grandTotalCredit.toLocaleString('en-US')} افغانی</p>
+            </div>
           </div>
         </div>
       </div>
@@ -362,7 +520,7 @@ const ReceiptManager = () => {
                   <option value="">همه مشتریان</option>
                   {customersWithRemaining.map((item) => (
                     <option key={item.customer.id} value={item.customer.id}>
-                      {item.customer.fullname} (باقیمانده: {item.remainingMoney.toLocaleString('en-US')})
+                      {item.customer.fullname} (باقیمانده: {item.remainingMoney.toLocaleString('en-US')}{item.credit > 0 ? ` | اعتبار: ${item.credit.toLocaleString('en-US')}` : ""})
                     </option>
                   ))}
                 </select>
@@ -440,6 +598,28 @@ const ReceiptManager = () => {
         {/* Form Content */}
         <div className="p-6">
           <form onSubmit={handleSubmit} className="space-y-6">
+            {/* Mode toggle */}
+            {!editingId && (
+              <div className="grid grid-cols-2 gap-2 bg-gray-100 p-1 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setMode(MODE_RECEIPT)}
+                  className={`py-2 rounded-md font-medium flex items-center justify-center gap-2 transition ${mode === MODE_RECEIPT ? "bg-white shadow text-cyan-800" : "text-gray-600"}`}
+                >
+                  <FaMoneyBillWave />
+                  ثبت رسید (دریافت پول)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode(MODE_CREDIT)}
+                  className={`py-2 rounded-md font-medium flex items-center justify-center gap-2 transition ${mode === MODE_CREDIT ? "bg-white shadow text-emerald-700" : "text-gray-600"}`}
+                >
+                  <FaWallet />
+                  پرداخت از اعتبار مشتری
+                </button>
+              </div>
+            )}
+
             {/* Customer Selection */}
             <div>
               <div className="space-y-3">
@@ -455,6 +635,8 @@ const ReceiptManager = () => {
                   {displayCustomers.map((item) => (
                     <option key={item.customer.id} value={item.customer.id}>
                       {item.customer.fullname}
+                      {item.remainingMoney > 0 ? ` — باقیمانده: ${item.remainingMoney.toLocaleString('en-US')}` : ""}
+                      {item.credit > 0 ? ` — اعتبار: ${item.credit.toLocaleString('en-US')}` : ""}
                     </option>
                   ))}
                 </select>
@@ -466,13 +648,140 @@ const ReceiptManager = () => {
                     <span>در حال بارگذاری مشتریان...</span>
                   </div>
                 )}
+
+                {/* Selected customer balance */}
+                {selectedCustomerDetails && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="p-3 rounded-lg bg-orange-50 border border-orange-200 text-center">
+                      <p className="text-xs text-orange-700">باقیمانده سفارشات</p>
+                      <p className="text-lg font-bold text-orange-800">
+                        {selectedCustomerDetails.remainingMoney.toLocaleString('en-US')} افغانی
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-center">
+                      <p className="text-xs text-emerald-700">اعتبار مشتری</p>
+                      <p className="text-lg font-bold text-emerald-800">
+                        {customerCredit.toLocaleString('en-US')} افغانی
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
+
+            {/* Date range to select orders */}
+            {form.customer && !editingId && (
+              <div className="border border-gray-200 rounded-lg p-4 space-y-4">
+                <div className="flex items-center gap-2 text-gray-700 font-medium">
+                  <FaCalendarAlt className="text-cyan-700" />
+                  <span>انتخاب سفارشات برای پرداخت (بر اساس تاریخ)</span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs text-gray-600 mb-1">از تاریخ</label>
+                    <input
+                      type="date"
+                      name="fromDate"
+                      value={form.fromDate}
+                      onChange={handleChange}
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-gray-600 mb-1">تا تاریخ</label>
+                    <input
+                      type="date"
+                      name="toDate"
+                      value={form.toDate}
+                      onChange={handleChange}
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <button
+                      type="button"
+                      onClick={() => setForm(prev => ({ ...prev, fromDate: "", toDate: "" }))}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-50"
+                    >
+                      همه تاریخ‌ها
+                    </button>
+                  </div>
+                </div>
+
+                {loadingOrders ? (
+                  <div className="flex items-center gap-2 text-sm text-gray-500">
+                    <FaSpinner className="animate-spin" />
+                    <span>در حال بارگذاری سفارشات...</span>
+                  </div>
+                ) : unpaidOrders.length === 0 ? (
+                  <div className="p-3 bg-gray-50 rounded-lg text-sm text-gray-600 flex items-center gap-2">
+                    <FaInfoCircle className="text-cyan-700" />
+                    {isCreditMode
+                      ? "در این بازه سفارش پرداخت‌نشده‌ای وجود ندارد."
+                      : "در این بازه سفارش پرداخت‌نشده‌ای وجود ندارد. مبلغ رسید به اعتبار مشتری اضافه می‌شود."}
+                  </div>
+                ) : (
+                  <div className="max-h-64 overflow-y-auto border border-gray-100 rounded-lg">
+                    <table className="w-full text-sm text-center">
+                      <thead className="bg-gray-50 text-gray-700 sticky top-0">
+                        <tr>
+                          <th className="p-2">
+                            <button type="button" onClick={toggleAllOrders} className="text-cyan-700 text-base">
+                              {allSelected ? <FaCheckSquare /> : <FaRegSquare />}
+                            </button>
+                          </th>
+                          <th className="p-2">#</th>
+                          <th className="p-2">تاریخ</th>
+                          <th className="p-2">سایز / فایل</th>
+                          <th className="p-2">مبلغ</th>
+                          <th className="p-2">پرداخت‌شده</th>
+                          <th className="p-2">باقیمانده</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {unpaidOrders.map(order => {
+                          const checked = selectedOrderIds.includes(order.id);
+                          return (
+                            <tr
+                              key={order.id}
+                              onClick={() => toggleOrder(order.id)}
+                              className={`border-t cursor-pointer ${checked ? "bg-cyan-50" : "hover:bg-gray-50"}`}
+                            >
+                              <td className="p-2 text-cyan-700 text-base">
+                                {checked ? <FaCheckSquare className="mx-auto" /> : <FaRegSquare className="mx-auto" />}
+                              </td>
+                              <td className="p-2">{order.id}</td>
+                              <td className="p-2 whitespace-nowrap">{formatDate(order.createdAt)}</td>
+                              <td className="p-2">{order.size}{order.fileName ? ` / ${order.fileName}` : ""}</td>
+                              <td className="p-2">{Number(order.money).toLocaleString('en-US')}</td>
+                              <td className="p-2">{Number(order.receipt).toLocaleString('en-US')}</td>
+                              <td className="p-2 font-bold text-orange-700">{Number(order.remaining).toLocaleString('en-US')}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {unpaidOrders.length > 0 && (
+                  <p className="text-sm text-gray-600">
+                    {selectedOrderIds.length} سفارش انتخاب شده — مجموع باقیمانده:{" "}
+                    <span className="font-bold text-orange-700">{selectedRemaining.toLocaleString('en-US')} افغانی</span>
+                    <span className="text-xs text-gray-400"> (پرداخت از قدیمی‌ترین سفارش شروع می‌شود)</span>
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Amount Input */}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2">
-                <span className="text-red-500">*</span> مبلغ (افغانی)
+                {isCreditMode ? (
+                  <span>مبلغ از اعتبار (اختیاری — خالی = حداکثر ممکن)</span>
+                ) : (
+                  <><span className="text-red-500">*</span> مبلغ (افغانی)</>
+                )}
               </label>
               <div className="relative">
                 <div className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-500">
@@ -483,17 +792,23 @@ const ReceiptManager = () => {
                   name="amount"
                   value={form.amount}
                   onChange={handleChange}
-                  placeholder="مبلغ را وارد کنید"
-                  required
+                  placeholder={isCreditMode ? `حداکثر ${customerCredit.toLocaleString('en-US')}` : "مبلغ را وارد کنید"}
+                  required={!isCreditMode}
                   min="0"
-                  max={selectedCustomerDetails?.remainingMoney || undefined}
+                  max={isCreditMode ? customerCredit || undefined : undefined}
                   step="0.01"
                   className="w-full border border-gray-300 rounded-lg px-10 py-3 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition"
                 />
               </div>
-              {selectedCustomerDetails && (
-                <p className="mt-2 text-sm text-gray-500">
-                  حداکثر مبلغ قابل پرداخت: {selectedCustomerDetails.remainingMoney.toLocaleString('en-US')} افغانی
+              {selectedCustomerDetails && isCreditMode && (
+                <p className="mt-2 text-sm text-emerald-700">
+                  از اعتبار پرداخت می‌شود: {creditWillPay.toLocaleString('en-US')} افغانی —
+                  اعتبار باقیمانده بعد از پرداخت: {(customerCredit - creditWillPay).toLocaleString('en-US')} افغانی
+                </p>
+              )}
+              {selectedCustomerDetails && !isCreditMode && extraToCredit > 0 && (
+                <p className="mt-2 text-sm text-emerald-700">
+                  {extraToCredit.toLocaleString('en-US')} افغانی بیشتر از سفارشات انتخاب‌شده است و به اعتبار مشتری اضافه می‌شود.
                 </p>
               )}
             </div>
@@ -550,7 +865,7 @@ const ReceiptManager = () => {
               )}
               <button
                 type="submit"
-                disabled={loading || !hasChanges()}
+                disabled={loading || !hasChanges() || (isCreditMode && (customerCredit <= 0 || selectedOrderIds.length === 0))}
                 className="px-6 py-3 bg-gradient-to-r from-cyan-800 to-cyan-600 text-white rounded-lg transition font-medium shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <div className="flex items-center gap-2">
@@ -566,7 +881,9 @@ const ReceiptManager = () => {
                       ? "در حال پردازش..."
                       : editingId
                         ? "ذخیره تغییرات"
-                        : "ثبت رسید"}
+                        : isCreditMode
+                          ? "پرداخت از اعتبار"
+                          : "ثبت رسید"}
                   </span>
                 </div>
               </button>
@@ -592,6 +909,7 @@ const ReceiptManager = () => {
                 <th className="p-3 border-b font-semibold">مبلغ (افغانی)</th>
                 <th className="p-3 border-b font-semibold">توضیحات</th>
                 <th className="p-3 border-b font-semibold">باقیمانده</th>
+                <th className="p-3 border-b font-semibold">به اعتبار</th>
                 <th className="p-3 border-b font-semibold">تاریخ ثبت</th>
                 <th className="p-3 border-b font-semibold">عملیات</th>
               </tr>
@@ -599,7 +917,7 @@ const ReceiptManager = () => {
             <tbody>
               {receipts.length === 0 ? (
                 <tr>
-                  <td colSpan="6" className="p-8">
+                  <td colSpan="8" className="p-8">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <FaFileInvoiceDollar className="text-4xl text-gray-300" />
                       <p className="text-lg text-gray-500">هیچ رسیدی یافت نشد</p>
@@ -660,6 +978,17 @@ const ReceiptManager = () => {
                         </span>
                       </td>
 
+                      {/* Amount added to customer credit */}
+                      <td className="p-3">
+                        {Number(receipt.remainingAmount || 0) > 0 ? (
+                          <span className="inline-block px-3 py-1 bg-emerald-100 text-emerald-800 rounded-full text-sm font-bold">
+                            {Number(receipt.remainingAmount).toLocaleString('en-US')}
+                          </span>
+                        ) : (
+                          <span className="text-gray-400">-</span>
+                        )}
+                      </td>
+
                       {/* Date */}
                       <td className="p-3 text-gray-500 text-sm whitespace-nowrap">
                         {formatDate(receipt.createdAt)}
@@ -693,6 +1022,62 @@ const ReceiptManager = () => {
             totalPages={totalPages}
             onPageChange={(page) => setCurrentPage(page)}
           />
+        </div>
+      </div>
+
+      {/* Credit Payments (orders paid from customer credit) */}
+      <div className="bg-white rounded-xl shadow-lg border border-gray-100 overflow-hidden">
+        <div className="bg-gradient-to-r from-emerald-700 to-emerald-500 text-white p-4 flex items-center gap-3">
+          <FaWallet className="text-xl" />
+          <h2 className="text-lg font-bold">پرداخت‌ها از اعتبار مشتری</h2>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-center">
+            <thead className="bg-emerald-50 text-emerald-800">
+              <tr>
+                <th className="p-3 border-b font-semibold">#</th>
+                <th className="p-3 border-b font-semibold">مشتری</th>
+                <th className="p-3 border-b font-semibold">مبلغ</th>
+                <th className="p-3 border-b font-semibold">سفارشات</th>
+                <th className="p-3 border-b font-semibold">توضیحات</th>
+                <th className="p-3 border-b font-semibold">تاریخ</th>
+                <th className="p-3 border-b font-semibold">عملیات</th>
+              </tr>
+            </thead>
+            <tbody>
+              {creditPayments.length === 0 ? (
+                <tr>
+                  <td colSpan="7" className="p-6 text-gray-500">هیچ پرداختی از اعتبار ثبت نشده است</td>
+                </tr>
+              ) : (
+                creditPayments.map(cp => (
+                  <tr key={cp.id} className="border-b last:border-0 hover:bg-gray-50">
+                    <td className="p-3 text-gray-600">{cp.id}</td>
+                    <td className="p-3 font-semibold text-gray-800">{cp.Customer?.fullname || cp.customer}</td>
+                    <td className="p-3">
+                      <span className="inline-block px-3 py-1 bg-emerald-100 text-emerald-800 rounded-full text-sm font-bold">
+                        {Number(cp.amount).toLocaleString('en-US')}
+                      </span>
+                    </td>
+                    <td className="p-3 text-sm text-gray-600">
+                      {(cp.paymentDetails || []).map(p => `#${p.orderId}`).join("، ") || "-"}
+                    </td>
+                    <td className="p-3 text-sm text-gray-600">{cp.description || "-"}</td>
+                    <td className="p-3 text-sm text-gray-500 whitespace-nowrap">{formatDate(cp.createdAt)}</td>
+                    <td className="p-3">
+                      <button
+                        onClick={() => handleDeleteCreditPayment(cp.id)}
+                        className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition"
+                        title="برگشت پرداخت"
+                      >
+                        <FaUndo />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 

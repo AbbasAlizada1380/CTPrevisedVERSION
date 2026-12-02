@@ -13,7 +13,7 @@ import {
 } from "react-icons/fa";
 import OrderDownload from "./report/OrderDownload";
 import Pagination from "../pagination/Pagination"
-import OrderDownloadrange from "./report/orderDownloadrange";
+import OrderDownloadrange from "./report/OrderDownloadrange";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 
