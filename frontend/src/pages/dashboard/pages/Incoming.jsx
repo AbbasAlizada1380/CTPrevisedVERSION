@@ -4,6 +4,7 @@ import sizes from "../services/Size.js";
 import Pagination from "../pagination/Pagination";
 import Factors from "./Factors.jsx";
 import DateIncomeDownload from "./report/DateIncomeDownload.jsx";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 const INCOME_API_URL = `${BASE_URL}/stock/income`;
@@ -275,6 +276,12 @@ const Incoming = () => {
     fetchIncomes();
     fetchSellers();
   }, []);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["stock/income", "seller", "seller_accounts"], () => {
+    fetchIncomes(currentPage);
+    fetchSellers();
+  });
 
   // ---------- Render helpers ----------
   const formatDate = (dateString) => {

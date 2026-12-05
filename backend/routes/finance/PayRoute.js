@@ -6,7 +6,7 @@ import {
   updatePay,
   deletePay,
   getPaysByDateRange
-} from "../../Controllers/Finance/PayController.js";
+} from "../../Controllers/finance/PayController.js";
 
 const PayRoute = express.Router();
 

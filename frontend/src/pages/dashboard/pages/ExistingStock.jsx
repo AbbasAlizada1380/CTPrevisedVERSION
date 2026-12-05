@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import sizes from "../services/Size.js"; // Optional if you want size labels
 import Pagination from "../pagination/Pagination"; // Import the Pagination component
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 const EXIST_API_URL = `${BASE_URL}/stock/exist`;
@@ -87,6 +88,9 @@ const ExistingStock = () => {
   useEffect(() => {
     fetchStock(currentPage, searchTerm);
   }, [currentPage, searchTerm]);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["stock/exist", "stock/income", "stock/outgoing", "companystock"], () => fetchStock(currentPage, searchTerm));
 
 
   // Handle page change

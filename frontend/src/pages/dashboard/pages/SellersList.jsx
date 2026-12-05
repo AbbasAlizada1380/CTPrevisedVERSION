@@ -6,6 +6,7 @@ import Pagination from "../pagination/Pagination";
 import { FaUsers, FaPlus, FaEdit, FaTrash } from "react-icons/fa";
 import PaySeller from "./PaySeller";
 import PaysManagement from "./PaysManagement";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 const limit = 10;
@@ -51,6 +52,9 @@ const SellersList = () => {
   useEffect(() => {
     fetchSellers(currentPage);
   }, [currentPage]);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["seller", "seller_accounts", "pays", "stock/income"], () => fetchSellers(currentPage));
 
   /* ======================
      Handle Add / Edit

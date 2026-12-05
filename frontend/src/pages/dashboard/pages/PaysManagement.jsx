@@ -4,6 +4,7 @@ import axios from "axios";
 import { FaMoneyBillWave, FaPlus, FaEdit, FaTrash, FaTimes, FaCheckCircle, FaSpinner, FaSearch } from "react-icons/fa";
 import Pagination from "../pagination/Pagination";
 import DatePayDownload from "./report/DatePayDownload;";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 const limit = 20;
@@ -62,6 +63,9 @@ const PaysManagement = () => {
   useEffect(() => {
     fetchPays(currentPage);
   }, [currentPage, filterSeller, dateRange.from, dateRange.to]);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["pays", "seller", "seller_accounts"], () => fetchPays(currentPage));
 
   // Reset pagination when filters change
   useEffect(() => {

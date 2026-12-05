@@ -1,5 +1,5 @@
 import sequelize from "../../dbconnection.js";
-import Factor from "../../Models/Finance/Factor.js";
+import Factor from "../../Models/finance/Factor.js";
 import Seller from "../../Models/Seller/Seller.js";
 import {Income} from "../../Models/index.js"
 import { Op } from "sequelize";

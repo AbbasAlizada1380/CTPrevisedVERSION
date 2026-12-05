@@ -3,6 +3,7 @@ import axios from "axios";
 import sizes from "../services/Size.js";
 import Pagination from "../pagination/Pagination"; // Import the Pagination component
 import DateOutgoingDownload from "./report/DateOutgoingDownload.jsx";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 const OUTGOING_API_URL = `${BASE_URL}/stock/outgoing`;
@@ -244,6 +245,9 @@ const Outgoing = () => {
   useEffect(() => {
     fetchOutgoings();
   }, []);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["stock/outgoing", "stock/exist"], () => fetchOutgoings(currentPage));
 
   // Format date
   const formatDate = (dateString) => {

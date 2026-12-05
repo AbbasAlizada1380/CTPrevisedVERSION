@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
 import { FaSpinner } from "react-icons/fa";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 
@@ -30,6 +31,9 @@ export default function OwnerManager() {
   useEffect(() => {
     fetchOwners();
   }, []);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["owner", "money"], () => fetchOwners());
 
   // ✅ Create or Update
   const handleSubmit = async (e) => {

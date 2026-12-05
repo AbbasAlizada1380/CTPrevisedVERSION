@@ -1,74 +1,72 @@
-import jwt from 'jsonwebtoken';
+import jwt from "jsonwebtoken";
 
-// You should store this in environment variables
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-this';
+// Same fallback the login controller has always used, so tokens keep
+// verifying if JWT_SECRET is missing. Set JWT_SECRET in .env for real use.
+const FALLBACK_SECRET = "your_jwt_secret_key";
+let warnedAboutFallback = false;
 
 /**
- * Middleware: Authenticate user via JWT token.
- * Token can be sent in:
- * - Authorization header: "Bearer <token>"
- * - Cookie: "token"
- * - Query parameter: ?token=...
- * 
- * Attaches `req.user` with decoded token payload.
+ * Read the secret lazily (at call time, not import time) so it always sees
+ * the values loaded from .env, whatever order modules are imported in.
+ */
+export const getJwtSecret = () => {
+  if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
+  if (!warnedAboutFallback) {
+    console.warn("⚠️  JWT_SECRET is not set in .env – using an insecure default secret.");
+    warnedAboutFallback = true;
+  }
+  return FALLBACK_SECRET;
+};
+
+/** Pull a raw token out of an "Authorization: Bearer <token>" header or the "token" cookie. */
+export const extractToken = (req) => {
+  const authHeader = req.headers?.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    return authHeader.slice(7).trim();
+  }
+  if (req.cookies && req.cookies.token) {
+    return req.cookies.token;
+  }
+  return null;
+};
+
+/** Verify a token and return its payload ({ id, role, iat, exp }), or throw. */
+export const verifyToken = (token) => jwt.verify(token, getJwtSecret());
+
+/**
+ * Middleware: authenticate the user via JWT.
+ * Attaches `req.user` with the decoded token payload.
  */
 export const authenticate = (req, res, next) => {
-  // 1. Try to extract token from various sources
-  let token = null;
-
-  // Authorization header
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.split(' ')[1];
-  }
-
-  // Cookie (if using cookie-parser)
-  if (!token && req.cookies && req.cookies.token) {
-    token = req.cookies.token;
-  }
-
-  // Query parameter (optional, for debugging)
-  if (!token && req.query.token) {
-    token = req.query.token;
-  }
+  const token = extractToken(req);
 
   if (!token) {
-    return res.status(401).json({ message: 'Authentication required. No token provided.' });
+    return res.status(401).json({ message: "Authentication required. No token provided." });
   }
 
   try {
-    // Verify the token
-    const decoded = jwt.verify(token, JWT_SECRET);
-    req.user = decoded; // attach user data to request
+    req.user = verifyToken(token);
     next();
   } catch (error) {
-    console.error('JWT verification error:', error.message);
-    return res.status(401).json({ message: 'Invalid or expired token.' });
+    return res.status(401).json({ message: "Invalid or expired token." });
   }
 };
 
 /**
- * Middleware: Check if authenticated user is an admin.
- * Must be used AFTER `authenticate`.
- * Expects `req.user` to have either:
- * - `isAdmin: true`
- * - `role: 'admin'`
- * - `role: 'superadmin'`
+ * Middleware: only let admins through. Must be used AFTER `authenticate`.
  */
 export const isAdmin = (req, res, next) => {
-  // Ensure user is attached (authenticate ran successfully)
   if (!req.user) {
-    return res.status(401).json({ message: 'Authentication required.' });
+    return res.status(401).json({ message: "Authentication required." });
   }
 
-  // Check admin status – adapt to your User model
-  const isAdminUser = 
-    req.user.isAdmin === true || 
-    req.user.role === 'admin' || 
-    req.user.role === 'superadmin';
+  const isAdminUser =
+    req.user.isAdmin === true ||
+    req.user.role === "admin" ||
+    req.user.role === "superadmin";
 
   if (!isAdminUser) {
-    return res.status(403).json({ message: 'Forbidden: Admin access required.' });
+    return res.status(403).json({ message: "Forbidden: Admin access required." });
   }
 
   next();

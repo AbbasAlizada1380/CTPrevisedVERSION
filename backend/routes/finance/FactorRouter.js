@@ -5,7 +5,7 @@ import {
   getFactorById,
   getFactorsByDateRange,
   getFactorsBySeller
-} from '../../Controllers/Finance/FactorController.js';
+} from '../../Controllers/finance/FactorController.js';
 
 const FactorRouter = express.Router();
 

@@ -4,6 +4,7 @@ import { ToastContainer, toast } from "react-toastify"; // ✅ added missing imp
 import "react-toastify/dist/ReactToastify.css";
 import moment from "moment-jalaali";
 import Pagination from "../pagination/Pagination"; // ✅ import the new component
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 const API_URL = `${BASE_URL}/factors`;
@@ -31,6 +32,9 @@ const Factors = () => {
   useEffect(() => {
     fetchFactors(currentPage);
   }, [currentPage]);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["factors"], () => fetchFactors(currentPage));
 
   const fetchFactors = async (page = 1) => {
     setLoading(true);

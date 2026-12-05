@@ -7,6 +7,7 @@ import {
   FaSave,
   FaTimes,
 } from "react-icons/fa";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 
@@ -36,6 +37,9 @@ const PalletMoneyManager = () => {
   useEffect(() => {
     fetchPalletMoney();
   }, []);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["palletmoney"], () => fetchPalletMoney());
 
   /* ===========================
      Create

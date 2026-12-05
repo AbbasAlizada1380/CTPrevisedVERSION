@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import axios from "axios";
 import { FaEdit, FaTrash, FaSpinner } from "react-icons/fa";
 import { useSelector } from "react-redux";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 
@@ -39,6 +40,9 @@ const StaffManager = () => {
   useEffect(() => {
     fetchStaffs();
   }, []);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["staff"], () => fetchStaffs());
 
   const handleSubmit = async (e) => {
     e.preventDefault();

@@ -4,6 +4,7 @@ import Pagination from "../pagination/Pagination";
 import RemainOrderItems from "./RemainOrderItems"; // adjust path if needed
 import { FaUsers, FaPlus, FaEdit, FaTrash, FaMoneyBillWave } from "react-icons/fa";
 import { useSelector } from "react-redux";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 const limit = 20;
@@ -68,6 +69,9 @@ const Customers = () => {
   useEffect(() => {
     fetchCustomers(currentPage);
   }, [currentPage]);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["customers", "orderItems", "receipts", "remain"], () => fetchCustomers(currentPage));
 
   /* ======================
      Submit (Create / Update)

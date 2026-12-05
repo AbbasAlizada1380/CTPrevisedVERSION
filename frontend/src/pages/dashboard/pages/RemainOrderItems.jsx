@@ -14,6 +14,7 @@ import {
 import OrderDownload from "./report/OrderDownload";
 import Pagination from "../pagination/Pagination"
 import OrderDownloadrange from "./report/OrderDownloadrange";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 
@@ -92,6 +93,14 @@ const RemainOrderItems = ({ customer, onClose }) => {
       fetchRemainData();
     }
   }, [customer, currentPage, searchTerm, statusFilter]);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["remain", "orderItems", "receipts", "customers"], () => {
+    if (customer?.id) {
+      fetchRemainOrderItems(currentPage);
+      fetchRemainData();
+    }
+  });
 
   // Reset to page 1 when search or filter changes
   useEffect(() => {

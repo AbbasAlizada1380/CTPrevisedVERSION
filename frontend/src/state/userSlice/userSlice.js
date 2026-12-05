@@ -1,9 +1,8 @@
 import { createSlice, createAsyncThunk } from "@reduxjs/toolkit";
 import axios from "axios";
-import CryptoJS from "crypto-js";
+import { toRawToken } from "../../utils/authToken";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
-const ENCRYPT_SECRET = import.meta.env.VITE_TOKEN_SECRET || "default-secret";
 
 // Initial state
 const initialState = {
@@ -25,14 +24,11 @@ export const signIn = createAsyncThunk(
       );
 
       const { token, user } = response.data;
-      // Encrypt token before saving in Redux
-      const encryptedToken = CryptoJS.AES.encrypt(
-        token,
-        ENCRYPT_SECRET
-      ).toString();
 
+      // Store the raw JWT. (Encrypting it with a key that ships inside the
+      // browser bundle added no protection and broke the Authorization header.)
       return {
-        accessToken: encryptedToken,
+        accessToken: token,
         userData: user,
       };
     } catch (error) {
@@ -68,7 +64,7 @@ export const updateUser = createAsyncThunk(
   "user/updateUser",
   async (userData, { rejectWithValue, getState }) => {
     try {
-      const { accessToken } = getState().user;
+      const accessToken = toRawToken(getState().user.accessToken);
       if (!accessToken) return rejectWithValue("Not authenticated");
 
       const response = await axios.patch(
@@ -95,7 +91,7 @@ export const updateProfilePicture = createAsyncThunk(
   "user/updateProfilePicture",
   async (file, { rejectWithValue, getState }) => {
     try {
-      const { accessToken } = getState().user;
+      const accessToken = toRawToken(getState().user.accessToken);
       if (!accessToken) return rejectWithValue("Not authenticated");
 
       const formData = new FormData();

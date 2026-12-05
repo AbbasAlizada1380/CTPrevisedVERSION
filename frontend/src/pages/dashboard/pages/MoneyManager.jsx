@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import axios from "axios";
 import { useSelector } from "react-redux";
 import { FaEdit, FaTrash, FaSpinner } from "react-icons/fa";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 
@@ -84,6 +85,12 @@ export default function MoneyManager() {
     };
     fetchInitialData();
   }, [filters]);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["money", "owner"], () => {
+    fetchOwners();
+    fetchMoney();
+  });
 
   const handleSubmit = async (e) => {
     e.preventDefault();

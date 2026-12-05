@@ -3,7 +3,7 @@ import jwt from "jsonwebtoken";
 import User from "../Models/user.js";
 import crypto from "crypto";
 import nodemailer from "nodemailer";
-const JWT_SECRET = process.env.JWT_SECRET || "your_jwt_secret_key";
+import { getJwtSecret } from "../middleware/authenticateJWT.js";
 const frontUrl = process.env.FRONT_URL;
 import dotenv from "dotenv";
 dotenv.config();
@@ -54,7 +54,7 @@ export const loginUser = async (req, res) => {
     if (!isMatch)
       return res.status(401).json({ message: "Invalid credentials." });
 
-    const token = jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, {
+    const token = jwt.sign({ id: user.id, role: user.role }, getJwtSecret(), {
       expiresIn: "1d",
     });
 

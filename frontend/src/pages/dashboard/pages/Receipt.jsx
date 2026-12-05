@@ -27,6 +27,7 @@ import {
 import Pagination from "../pagination/Pagination";
 import PrintBillOrder from "./PrintOrderBill";
 import ReceiptDateDownload from "./report/ReceiptDateDownload";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 
@@ -214,6 +215,14 @@ const ReceiptManager = () => {
   useEffect(() => {
     fetchReceipts();
   }, [currentPage, perPage, filterCalculated, filterCustomer]);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["receipts", "orderItems", "customers", "remain"], () => {
+    fetchReceipts();
+    fetchCreditPayments();
+    fetchCustomersWithRemaining();
+    if (form.customer) fetchUnpaidOrders(form.customer, form.fromDate, form.toDate);
+  });
 
   /* ---------------- HANDLE CUSTOMER SELECT ---------------- */
   const handleCustomerSelect = (e) => {

@@ -3,6 +3,7 @@ import axios from "axios";
 import { FaEdit, FaTrash, FaCheck, FaTimes, FaSpinner } from "react-icons/fa";
 import { useSelector } from "react-redux";
 import SalaryDateDownload from "./report/salaryDateDownload";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 
@@ -66,6 +67,12 @@ const SalaryManagement = () => {
     };
     fetchData();
   }, []);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["staff", "attendance"], () => {
+    fetchStaff();
+    fetchAttendance();
+  });
 
   // ---------------- HANDLE INPUT ----------------
   const handleAttendanceChange = (day, field, value) => {

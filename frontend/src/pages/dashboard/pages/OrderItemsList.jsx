@@ -22,6 +22,7 @@ import SearchBar from "../searching/SearchBar";
 import DateOrderDownload from "./report/DateOrderDownload";
 import { generateOrderItemsPdf } from "./SelectedOrderItemsDownload";
 import OrderItemsBySizeMonth from "./analysData/OrderItemsBySizeMonth";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 const OrderItemsList = ({ refreshTrigger }) => {
   const [selectedItemIds, setSelectedItemIds] = useState([]);
@@ -255,6 +256,11 @@ const handleApproveSingle = async (item) => {
     currentUser?.id,
     currentUser?.role,
   ]);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["orderItems", "customers", "companystock", "receipts", "remain"], () => {
+    if (!searchActive) fetchOrderItems();
+  });
 
   useEffect(() => {
     setCurrentPage(1);

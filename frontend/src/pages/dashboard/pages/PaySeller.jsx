@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import axios from "axios";
 import { FaMoneyBillWave, FaTimes, FaCheckCircle, FaSpinner } from "react-icons/fa";
 import Pagination from "../pagination/Pagination";
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 const limit = 20;
@@ -49,6 +50,9 @@ const PaySeller = () => {
   useEffect(() => {
     fetchSellers(currentPage);
   }, [currentPage, includeDetails]);
+
+  // 📡 Refresh when another user changes this data
+  useLiveRefresh(["seller", "seller_accounts", "pays", "stock/income"], () => fetchSellers(currentPage));
 
   // Handle payment submission
   const handlePaymentSubmit = async (e) => {

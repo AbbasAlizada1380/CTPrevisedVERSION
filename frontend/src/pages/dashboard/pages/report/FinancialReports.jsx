@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import axios from "axios";
+import { getAuthHeaders } from "../../../../utils/httpAuth";
 import {
   AreaChart,
   Area,
@@ -254,7 +255,10 @@ const FinancialReports = () => {
           )
         : new Date();
 
-    const apiClient = axios.create({ baseURL: API_BASE_URL });
+    const apiClient = axios.create({
+      baseURL: API_BASE_URL,
+      headers: getAuthHeaders(),
+    });
 
     const safeFetchData = async (url, params = {}) => {
       try {

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import axios from "axios";
 import ExpenseTable from "./ExpenseTable";
 import { useSelector } from "react-redux";
+import useLiveRefresh from "../../../../realtime/useLiveRefresh";
 
 const BASE_URL = import.meta.env.VITE_BASE_URL;
 const limit = 20;
@@ -41,6 +42,9 @@ const ExpenseManager = () => {
     useEffect(() => {
         fetchExpenses(currentPage);
     }, [currentPage]);
+
+    // 📡 Refresh when another user changes this data
+    useLiveRefresh(["expense"], () => fetchExpenses(currentPage));
 
     const handleSubmit = async (e) => {
         e.preventDefault();

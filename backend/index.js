@@ -1,3 +1,5 @@
+import "dotenv/config"; // load .env before anything reads process.env
+import http from "http";
 import express from "express";
 import bodyParser from "body-parser";
 import cors from "cors";
@@ -30,9 +32,11 @@ import mysql from "mysql2/promise";
 import "./Models/CreditPayment.js";
 import ensureColumns from "./utils/ensureColumns.js";
 import OpenAI from "openai";
+import { authenticate } from "./middleware/authenticateJWT.js";
+import { initSocket, liveUpdates } from "./socket.js";
 
 const FRONT_URL = process.env.FRONT_URL;
-const port = 8038;
+const port = process.env.PORT || 8038;
 const app = express();
 
 const __filename = fileURLToPath(import.meta.url);
@@ -45,10 +49,7 @@ const reportRoutes = (await import("./routes/debt/routes/reportRoutes.js")).defa
 const walletRoutes = (await import("./routes/debt/routes/walletRoutes.js")).default;
 
 // ✅ Configure CORS properly
-const allowedOrigins = [
-  `${FRONT_URL}`,
-  "http://localhost:3000",
-];
+const allowedOrigins = [FRONT_URL, "http://localhost:3000"].filter(Boolean);
 
 app.use(
   cors({
@@ -61,7 +62,7 @@ app.use(
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Socket-Id"],
   })
 );
 
@@ -80,6 +81,28 @@ app.use(cookieParser());
 // Middleware to serve static files (images)
 const uploadsDirectory = path.join(__dirname, "uploads");
 app.use("/uploads", express.static(uploadsDirectory));
+
+// ============================================================
+// 🔐 Authentication
+// Everything below requires a valid JWT, except these public endpoints.
+// ============================================================
+const PUBLIC_ROUTES = [
+  { method: "POST", path: /^\/users\/login\/?$/ },
+  { method: "POST", path: /^\/users\/forgot-password\/?$/ },
+  { method: "POST", path: /^\/users\/reset-password\/[^/]+\/?$/ },
+];
+
+app.use((req, res, next) => {
+  if (req.method === "OPTIONS") return next();
+  const isPublic = PUBLIC_ROUTES.some(
+    (r) => r.method === req.method && r.path.test(req.path)
+  );
+  if (isPublic) return next();
+  return authenticate(req, res, next);
+});
+
+// 📡 Broadcast a "data:changed" event after every successful write
+app.use(liveUpdates);
 
 // Routes
 app.use("/users", userRout);
@@ -219,8 +242,10 @@ sequelize
   .sync({ alter: false })
   .then(async () => {
     await ensureColumns(); // adds credit / receipt columns if missing
-    app.listen(port, () => {
-      console.log(`✅ Server is running on port ${port}`);
+    const server = http.createServer(app);
+    initSocket(server, { origins: allowedOrigins });
+    server.listen(port, () => {
+      console.log(`✅ Server is running on port ${port} (HTTP + WebSocket)`);
     });
   })
   .catch((error) => {

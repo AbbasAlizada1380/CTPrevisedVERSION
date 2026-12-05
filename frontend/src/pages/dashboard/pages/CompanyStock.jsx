@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import Pagination from '../pagination/Pagination';
 import PalletMoneyManager from './PalletMoneyManager';
+import useLiveRefresh from "../../../realtime/useLiveRefresh";
 
 const CompanyStock = () => {
     const [companyStocks, setCompanyStocks] = useState([]);
@@ -62,6 +63,10 @@ const CompanyStock = () => {
     useEffect(() => {
         fetchCompanyStocks();
     }, []);
+
+    // 📡 Refresh when another user changes this data
+    useLiveRefresh(["companystock", "orderItems", "stock/income", "stock/outgoing", "stock/exist"], () =>
+        fetchCompanyStocks(pagination.currentPage, pagination.itemsPerPage));
 
     // Handle page change
     const handlePageChange = (newPage) => {
