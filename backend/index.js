@@ -34,6 +34,9 @@ import ensureColumns from "./utils/ensureColumns.js";
 import OpenAI from "openai";
 import { authenticate } from "./middleware/authenticateJWT.js";
 import { initSocket, liveUpdates } from "./socket.js";
+import "./Models/site/index.js";
+import { publicSiteRouter, adminSiteRouter } from "./routes/site/siteRoutes.js";
+import seedSite from "./utils/seedSite.js";
 
 const FRONT_URL = process.env.FRONT_URL;
 const port = process.env.PORT || 8038;
@@ -90,6 +93,8 @@ const PUBLIC_ROUTES = [
   { method: "POST", path: /^\/users\/login\/?$/ },
   { method: "POST", path: /^\/users\/forgot-password\/?$/ },
   { method: "POST", path: /^\/users\/reset-password\/[^/]+\/?$/ },
+  // Public website content (read-only)
+  { method: "GET", path: /^\/public(\/|$)/ },
 ];
 
 app.use((req, res, next) => {
@@ -105,6 +110,8 @@ app.use((req, res, next) => {
 app.use(liveUpdates);
 
 // Routes
+app.use("/public", publicSiteRouter); // public website (no login)
+app.use("/site", adminSiteRouter); // website content manager (admin)
 app.use("/users", userRout);
 app.use("/orderItems", OrderItemRoute);
 app.use("/stock/income", IncomeRoute);
@@ -242,6 +249,7 @@ sequelize
   .sync({ alter: false })
   .then(async () => {
     await ensureColumns(); // adds credit / receipt columns if missing
+    await seedSite(); // starter website content (only when tables are empty)
     const server = http.createServer(app);
     initSocket(server, { origins: allowedOrigins });
     server.listen(port, () => {
