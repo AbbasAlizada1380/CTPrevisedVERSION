@@ -1,0 +1,203 @@
+/* ============================================================
+   Gharb CTP public website
+   The visual idea: an aluminium offset plate, with registration
+   marks and a CMYK colour bar, exposed by a CTP laser.
+   ============================================================ */
+
+@font-face {
+  font-family: "Ray";
+  src: url("/font/Ray/Ray-ExtraBold.ttf") format("truetype");
+  font-weight: 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Ray";
+  src: url("/font/Ray/Ray-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("/ttf/Vazirmatn-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("/ttf/Vazirmatn-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("/ttf/Vazirmatn-Black.ttf") format("truetype");
+  font-weight: 900;
+  font-display: swap;
+}
+
+.site {
+  --ink: #0e2f4f;
+  --ink-soft: #4a6378;
+  --plate: #e8ecef;
+  --plate-dark: #c9d2d9;
+  --paper: #ffffff;
+  --cyan: #12c6f0;
+  --blue: #1e6fe0;
+  --magenta: #e5007e;
+  --yellow: #ffe600;
+  --key: #000000;
+  --rule: #d5dde3;
+
+  font-family: "Vazirmatn", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+  line-height: 1.75;
+  font-size: 1.0625rem;
+}
+.site[lang="en"] {
+  line-height: 1.6;
+}
+
+/* Headings: Ray for Dari/Pashto, Vazirmatn Black for English */
+.site .display {
+  font-family: "Ray", "Vazirmatn", sans-serif;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: 0;
+}
+.site[lang="en"] .display {
+  font-family: "Vazirmatn", system-ui, sans-serif;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+
+.site .measure {
+  max-width: 64ch;
+}
+
+.site a:focus-visible,
+.site button:focus-visible,
+.site [tabindex]:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* ---------- CMYK colour bar (press-sheet control strip) ---------- */
+.colorbar {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  height: 8px;
+}
+.colorbar > span:nth-child(1) { background: var(--cyan); }
+.colorbar > span:nth-child(2) { background: var(--magenta); }
+.colorbar > span:nth-child(3) { background: var(--yellow); }
+.colorbar > span:nth-child(4) { background: var(--key); }
+.colorbar > span:nth-child(5) { background: color-mix(in srgb, var(--cyan) 50%, white); }
+.colorbar > span:nth-child(6) { background: color-mix(in srgb, var(--magenta) 50%, white); }
+.colorbar > span:nth-child(7) { background: color-mix(in srgb, var(--yellow) 50%, white); }
+.colorbar > span:nth-child(8) { background: #808080; }
+.colorbar > span:nth-child(9) { background: color-mix(in srgb, var(--cyan) 20%, white); }
+.colorbar > span:nth-child(10) { background: color-mix(in srgb, var(--magenta) 20%, white); }
+.colorbar > span:nth-child(11) { background: color-mix(in srgb, var(--yellow) 25%, white); }
+.colorbar > span:nth-child(12) { background: #cccccc; }
+
+/* ---------- The plate ---------- */
+.plate {
+  position: relative;
+  background:
+    repeating-linear-gradient(100deg, rgba(255, 255, 255, 0.18) 0 2px, rgba(0, 0, 0, 0.02) 2px 4px),
+    linear-gradient(135deg, #f4f7f9 0%, #d9e1e7 38%, #eef2f5 55%, #c7d1d8 100%);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.9) inset,
+    0 30px 60px -30px rgba(14, 47, 79, 0.45);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.plate__image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* The exposed image on a thermal plate reads blue-green on aluminium */
+  filter: grayscale(1) contrast(1.15);
+  mix-blend-mode: multiply;
+  opacity: 0.9;
+}
+.plate__tint {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(160deg, rgba(18, 198, 240, 0.35), rgba(30, 111, 224, 0.45));
+  mix-blend-mode: multiply;
+}
+.plate__exposure {
+  position: absolute;
+  inset: 0;
+}
+.plate__laser {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .plate--animate .plate__exposure {
+    animation: plate-expose 2.2s cubic-bezier(0.65, 0, 0.35, 1) 0.2s both;
+  }
+  .plate--animate .plate__laser {
+    display: block;
+    position: absolute;
+    inset-inline: 0;
+    height: 2px;
+    top: 0;
+    background: var(--cyan);
+    box-shadow: 0 0 12px 3px rgba(18, 198, 240, 0.85), 0 0 40px 8px rgba(18, 198, 240, 0.35);
+    animation: plate-laser 2.2s cubic-bezier(0.65, 0, 0.35, 1) 0.2s both;
+  }
+}
+@keyframes plate-expose {
+  from { clip-path: inset(0 0 100% 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+@keyframes plate-laser {
+  0% { top: 0; opacity: 1; }
+  92% { opacity: 1; }
+  100% { top: 100%; opacity: 0; }
+}
+
+/* Registration mark ⌖ */
+.regmark {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  color: var(--ink);
+  opacity: 0.55;
+}
+
+/* Proportional plate-size diagram */
+.size-plate {
+  background: linear-gradient(135deg, #f1f4f6, #d6dee4);
+  border: 1px solid var(--plate-dark);
+  border-radius: 3px;
+  position: relative;
+}
+.size-plate::after {
+  /* gripper edge */
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 4px;
+  background: linear-gradient(90deg, var(--cyan), var(--blue));
+  opacity: 0.8;
+}
+
+/* Long-form text */
+.prose-site p + p {
+  margin-top: 1em;
+}
+
+/* Gallery lightbox */
+.lightbox-backdrop {
+  background: rgba(8, 26, 44, 0.92);
+}

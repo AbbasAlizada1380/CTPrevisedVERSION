@@ -28,7 +28,7 @@ const handleUnauthorized = (url) => {
   if (!store.getState()?.user?.currentUser) return;
   signingOut = true;
   store.dispatch(signOutSuccess());
-  if (window.location.pathname !== "/") window.location.assign("/");
+  if (window.location.pathname !== "/sign-in") window.location.assign("/sign-in");
   setTimeout(() => (signingOut = false), 2000);
 };
 

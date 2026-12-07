@@ -7,7 +7,7 @@ import { signOutSuccess } from "../../state/userSlice/userSlice";
 import { useNavigate } from "react-router-dom";
 import Swal from "sweetalert2";
 import withReactContent from "sweetalert2-react-content";
-import { LucideUserRoundPlus } from "lucide-react";
+import { LucideUserRoundPlus, Globe } from "lucide-react";
 import {
   MdOutlineDashboardCustomize,
   MdAddShoppingCart,
@@ -106,6 +106,11 @@ const Sidebar = ({ setActiveComponent }) => {
       name: "داشبورد مالی",          // New item
       value: "financialDashboard",    // Value used for navigation
       icon: <FaChartLine />,
+    },
+    {
+      name: "وب‌سایت",
+      value: "Website",
+      icon: <Globe />,
     },
     {
       name: "ثبت کاربر جدید",

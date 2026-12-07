@@ -13,6 +13,7 @@ import TakingMoneyManager from "./pages/TakingMoneyManager";
 import CompanyStock from "./pages/CompanyStock";
 import SellersList from "./pages/SellersList";
 import OrdersWithTabs from "./pages/OrdersWithTabs";
+import WebsiteManager from "./pages/website/WebsiteManager";
 const MainContent = ({ activeComponent }) => {
   const renderContent = () => {
     switch (activeComponent) {
@@ -44,6 +45,8 @@ const MainContent = ({ activeComponent }) => {
         return <OrdersWithTabs />;
       case "Receipt":
         return <Receipt />;
+      case "Website":
+        return <WebsiteManager />;
       case "AddUser":
         return <AddUser />;
 
